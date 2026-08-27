@@ -20,6 +20,19 @@ type Config struct {
 	PortExplicit bool
 }
 
+// DefaultCommandsPath returns the OS config dir default for commands.json
+// (os.UserConfigDir()/noduspad-pc/commands.json). It's exported so callers
+// that need this default outside of Load's flag-parsing flow — e.g.
+// cmd/gui/main.go, which never invokes the CLI flag set — resolve the same
+// path instead of re-implementing this filepath.Join themselves.
+func DefaultCommandsPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "noduspad-pc", "commands.json"), nil
+}
+
 // Load parses server config from CLI args, falling back to the
 // NODUSPAD_PASSWORD env var for the password. getenv is injected so tests
 // don't depend on process-global environment state.
@@ -39,11 +52,11 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 
 	path := *commandsPath
 	if path == "" {
-		dir, err := os.UserConfigDir()
+		defaultPath, err := DefaultCommandsPath()
 		if err != nil {
 			return Config{}, err
 		}
-		path = filepath.Join(dir, "noduspad-pc", "commands.json")
+		path = defaultPath
 	}
 
 	portExplicit := false

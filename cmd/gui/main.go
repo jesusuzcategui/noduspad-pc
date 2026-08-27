@@ -6,9 +6,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -18,23 +17,19 @@ import (
 
 	"noduspad-pc/internal/applister"
 	"noduspad-pc/internal/applog"
+	"noduspad-pc/internal/config"
 	"noduspad-pc/internal/exec"
 	"noduspad-pc/internal/guiconfig"
 	"noduspad-pc/internal/store"
 	"noduspad-pc/internal/ws"
 )
 
-// defaultCommandsPath mirrors the same os.UserConfigDir()-based default that
-// internal/config.Load uses for the CLI's --commands-file flag, so the GUI
-// and CLI resolve commands.json to the same location when neither overrides
-// it explicitly.
-func defaultCommandsPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "noduspad-pc", "commands.json"), nil
-}
+// maxEventLines bounds the events panel to roughly the spec's "last ~20
+// lines" — eventsLines is a ring of at most this many entries, so
+// appendEvent's SetText rebuild stays O(20) per call instead of growing
+// unbounded (and O(n^2) over a session) like the previous
+// eventsList.Text+line concatenation did.
+const maxEventLines = 20
 
 func main() {
 	s := pickStrings()
@@ -55,7 +50,7 @@ func main() {
 
 	var logger *applog.Logger
 	if cfgPath != "" {
-		logPath := filepath.Join(filepath.Dir(cfgPath), "logs", "server.log")
+		logPath := guiconfig.LogPath(cfgPath)
 		logger, err = applog.New(logPath)
 		if err != nil {
 			log.Printf("warning: event log unavailable: %v", err)
@@ -67,9 +62,7 @@ func main() {
 
 	a := app.New()
 	a.Settings().SetTheme(noduspadTheme{})
-	if icon, err := fyne.LoadResourceFromPath("icon.png"); err == nil {
-		a.SetIcon(icon)
-	}
+	a.SetIcon(appIcon())
 	w := a.NewWindow(s.Title)
 
 	cfg, _ := guiconfig.Load(cfgPath)
@@ -85,10 +78,25 @@ func main() {
 	passwordEntry.SetText(cfg.Password)
 
 	statusLabel := widget.NewLabel(s.StatusIdle)
+	// saveWarningLabel is a distinct label from statusLabel so a
+	// guiconfig.Save failure and a later server-bind failure can both be
+	// visible at once — folding both into statusLabel's single StatusError
+	// format string produced a garbled concatenated message, and a bind
+	// failure would silently clobber an earlier save warning.
+	saveWarningLabel := widget.NewLabel("")
+	saveWarningLabel.Hide()
 	eventsList := widget.NewMultiLineEntry()
 	eventsList.Disable() // read-only display, not an input
 
+	// eventsLines is a bounded ring (see maxEventLines) backing eventsList's
+	// text — appendEvent rebuilds SetText from this slice's joined content
+	// each call instead of the previous unbounded eventsList.Text+line
+	// concatenation, which grew memory and rebuild cost without limit over
+	// a session.
+	var eventsLines []string
+
 	var httpServer *http.Server
+	var wsServer *ws.Server
 
 	toggleButton := widget.NewButton(s.Start, nil)
 
@@ -99,8 +107,12 @@ func main() {
 		// goroutine (see fyne.Do doc: "required when a background process
 		// wishes to adjust graphical elements").
 		fyne.Do(func() {
-			line := fmt.Sprintf("%s %s %s\n", time.Now().Format("15:04:05"), kind, detail)
-			eventsList.SetText(eventsList.Text + line)
+			line := fmt.Sprintf("%s %s %s", time.Now().Format("15:04:05"), kind, detail)
+			eventsLines = append(eventsLines, line)
+			if len(eventsLines) > maxEventLines {
+				eventsLines = eventsLines[len(eventsLines)-maxEventLines:]
+			}
+			eventsList.SetText(strings.Join(eventsLines, "\n"))
 		})
 		if logger != nil {
 			logger.Log(applog.Event{Time: time.Now(), Kind: kind, Detail: detail})
@@ -117,17 +129,32 @@ func main() {
 			port = 7070
 		}
 
-		// Config save failure surfaces inline but must not block starting
-		// the server — per spec, "status shows an error inline, but the
-		// server still starts". saveWarning is folded into the running
-		// status text set further down so both are visible; a save
-		// failure is transient UI feedback, not fatal.
-		saveWarning := ""
-		if err := guiconfig.Save(cfgPath, guiconfig.Config{Port: port, Password: password}); err != nil {
-			saveWarning = fmt.Sprintf(s.StatusError, err.Error()) + " "
+		// Eagerly initialize the media key device (including the mandatory
+		// ~2s uinput warm-up on Linux) here rather than lazily on the
+		// first press, mirroring main.go's InitMediaKeys call at CLI
+		// startup — otherwise the GUI silently defers that warm-up to a WS
+		// handler goroutine on the user's first media-key press, and a
+		// permission failure would surface only as a silently-failed press
+		// with no diagnostic. init is guarded by sync.Once, so repeated
+		// start() calls across Stop/Start cycles are cheap after the first.
+		if err := exec.InitMediaKeys(); err != nil {
+			log.Printf("warning: media keys unavailable: %v", err)
+			appendEvent("media_keys_warning", err.Error())
 		}
 
-		commandsPath, err := defaultCommandsPath()
+		// Config save failure surfaces inline but must not block starting
+		// the server — per spec, "status shows an error inline, but the
+		// server still starts". It's shown in its own label (see
+		// saveWarningLabel above) so it can't be dropped by a later
+		// server-bind failure overwriting statusLabel.
+		if err := guiconfig.Save(cfgPath, guiconfig.Config{Port: port, Password: password}); err != nil {
+			saveWarningLabel.SetText(fmt.Sprintf(s.StatusSaveWarning, err.Error()))
+			saveWarningLabel.Show()
+		} else {
+			saveWarningLabel.Hide()
+		}
+
+		commandsPath, err := config.DefaultCommandsPath()
 		if err != nil {
 			statusLabel.SetText(fmt.Sprintf(s.StatusError, err.Error()))
 			return
@@ -138,6 +165,7 @@ func main() {
 		apps := applister.New()
 
 		srv := ws.NewServer(password, st, apps, ex, appendEvent)
+		wsServer = srv
 		httpServer = &http.Server{Addr: ":" + strconv.Itoa(port), Handler: srv, ReadHeaderTimeout: 10 * time.Second}
 
 		go func() {
@@ -152,11 +180,12 @@ func main() {
 					statusLabel.SetText(fmt.Sprintf(s.StatusError, err.Error()))
 					toggleButton.SetText(s.Start)
 					httpServer = nil
+					wsServer = nil
 				})
 			}
 		}()
 
-		statusLabel.SetText(saveWarning + fmt.Sprintf(s.StatusRunning, port))
+		statusLabel.SetText(fmt.Sprintf(s.StatusRunning, port))
 		toggleButton.SetText(s.Stop)
 	}
 
@@ -166,6 +195,18 @@ func main() {
 			defer cancel()
 			_ = httpServer.Shutdown(ctx)
 			httpServer = nil
+		}
+		if wsServer != nil {
+			// http.Server.Shutdown does not close hijacked connections
+			// (gorilla/websocket's Upgrade hijacks the underlying TCP
+			// conn for each WS client), so without this, a live-connected
+			// client can keep executing commands against the stopped
+			// server, and its per-connection goroutine keeps calling
+			// appendEvent -> fyne.Do even after the window closes.
+			// CloseAll force-closes every tracked connection so those read
+			// loops return and their goroutines exit.
+			wsServer.CloseAll()
+			wsServer = nil
 		}
 		statusLabel.SetText(s.StatusIdle)
 		toggleButton.SetText(s.Start)
@@ -196,6 +237,7 @@ func main() {
 		passwordEntry,
 		toggleButton,
 		statusLabel,
+		saveWarningLabel,
 		widget.NewLabel(s.Events),
 		container.NewVScroll(eventsList),
 	)

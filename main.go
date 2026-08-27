@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -86,7 +85,7 @@ func main() {
 	// convenience, not load-bearing for the server's actual function.
 	var logger *applog.Logger
 	if guiPathErr == nil {
-		logPath := filepath.Join(filepath.Dir(guiPath), "logs", "server.log")
+		logPath := guiconfig.LogPath(guiPath)
 		l, lerr := applog.New(logPath)
 		if lerr != nil {
 			log.Printf("warning: event log unavailable: %v", lerr)
@@ -108,6 +107,15 @@ func main() {
 	addr := ":" + strconv.Itoa(cfg.Port)
 	log.Printf("noduspad-pc listening on %s (commands: %s)", addr, cfg.CommandsPath)
 	if err := http.ListenAndServe(addr, srv); err != nil {
+		// log.Fatal calls os.Exit, which skips deferred calls — closing the
+		// logger explicitly here (instead of relying on the defer above)
+		// means this exit path doesn't silently drop it. Writes are
+		// unbuffered so no data was ever at risk; this is purely about not
+		// leaving a defer that looks load-bearing on a path where it never
+		// runs.
+		if logger != nil {
+			logger.Close()
+		}
 		log.Fatal(err)
 	}
 }

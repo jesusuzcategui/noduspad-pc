@@ -40,6 +40,14 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// LogPath returns the logs/server.log path that sits alongside cfgPath's
+// directory — the single place both the CLI (main.go) and the GUI
+// (cmd/gui/main.go) resolve the shared event log, so the two don't each
+// re-implement the same filepath.Join.
+func LogPath(cfgPath string) string {
+	return filepath.Join(filepath.Dir(cfgPath), "logs", "server.log")
+}
+
 func Save(path string, cfg Config) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

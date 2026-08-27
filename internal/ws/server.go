@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -42,6 +43,16 @@ type Server struct {
 	exec     exec.Executor
 	upgrader websocket.Upgrader
 	onEvent  func(kind, detail string)
+
+	// connsMu guards conns, the set of currently-upgraded WebSocket
+	// connections. http.Server.Shutdown does not close hijacked
+	// connections (gorilla/websocket's Upgrade hijacks the underlying TCP
+	// conn), so a plain Shutdown call leaves any live WebSocket client
+	// connected and able to keep executing commands against a server the
+	// GUI believes is stopped. CloseAll lets callers (the GUI's stop())
+	// force those connections closed alongside Shutdown.
+	connsMu sync.Mutex
+	conns   map[*websocket.Conn]struct{}
 }
 
 func NewServer(password string, st *store.Store, apps applister.AppLister, ex exec.Executor, onEvent func(kind, detail string)) *Server {
@@ -59,6 +70,7 @@ func NewServer(password string, st *store.Store, apps applister.AppLister, ex ex
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 		onEvent: onEvent,
+		conns:   make(map[*websocket.Conn]struct{}),
 	}
 }
 
@@ -68,12 +80,40 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	s.trackConn(conn)
+	defer s.untrackConn(conn)
 	s.onEvent("connection", "client="+r.RemoteAddr)
 
 	if !s.authenticate(conn) {
 		return
 	}
 	s.loop(conn)
+}
+
+func (s *Server) trackConn(conn *websocket.Conn) {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	s.conns[conn] = struct{}{}
+}
+
+func (s *Server) untrackConn(conn *websocket.Conn) {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	delete(s.conns, conn)
+}
+
+// CloseAll force-closes every currently tracked WebSocket connection. This
+// is deliberately minimal — no close handshake, just closing the
+// underlying connection so each connection's read loop (in loop/authenticate)
+// returns an error and its goroutine exits. Intended to be called alongside
+// http.Server.Shutdown, which does not close hijacked connections on its
+// own.
+func (s *Server) CloseAll() {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	for conn := range s.conns {
+		_ = conn.Close()
+	}
 }
 
 func (s *Server) authenticate(conn *websocket.Conn) bool {

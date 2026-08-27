@@ -1,2 +1,7 @@
 .gocache/
 .gopath/
+
+# Build artifacts (binaries), not source
+/noduspad-pc-bin
+/noduspad-pc-native
+/noduspad-pc-gui
