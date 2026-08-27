@@ -182,6 +182,92 @@ func TestExecute_KnownCommandRunsExecutor(t *testing.T) {
 	}
 }
 
+func TestUpdateCommand_UnknownID_ReturnsError(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{
+		"type": "update_command", "id": "does-not-exist", "label": "x", "target": "x",
+	})
+	var resp map[string]any
+	if err := conn.ReadJSON(&resp); err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if resp["type"] != "error" {
+		t.Errorf("resp = %v, want type=error instead of hanging", resp)
+	}
+}
+
+func TestDeleteCommand_UnknownID_StillResponds(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{"type": "delete_command", "id": "does-not-exist"})
+	var resp map[string]any
+	if err := conn.ReadJSON(&resp); err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if resp["type"] != "command_deleted" {
+		t.Errorf("resp = %v, want type=command_deleted (delete of unknown id is a no-op)", resp)
+	}
+}
+
+func TestHandleMessage_UnknownType_ReturnsError(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{"type": "not_a_real_type"})
+	var resp map[string]any
+	if err := conn.ReadJSON(&resp); err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if resp["type"] != "error" {
+		t.Errorf("resp = %v, want type=error for unknown message type", resp)
+	}
+}
+
+func TestCreateCommand_InvalidKind_ReturnsError(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{
+		"type": "create_command", "label": "x", "kind": "not_a_kind", "target": "x",
+	})
+	var resp map[string]any
+	if err := conn.ReadJSON(&resp); err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if resp["type"] != "error" {
+		t.Errorf("resp = %v, want type=error for invalid kind", resp)
+	}
+}
+
+func TestCreateCommand_MediaKeyInvalidTarget_ReturnsError(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{
+		"type": "create_command", "label": "x", "kind": "media_key", "target": "not_a_media_key",
+	})
+	var resp map[string]any
+	if err := conn.ReadJSON(&resp); err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if resp["type"] != "error" {
+		t.Errorf("resp = %v, want type=error for invalid media key target", resp)
+	}
+}
+
 func TestListApps(t *testing.T) {
 	ts, closeFn := newTestServer(t, "secret")
 	defer closeFn()

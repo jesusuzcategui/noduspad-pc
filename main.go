@@ -24,6 +24,17 @@ func main() {
 	ex := exec.New()
 	apps := applister.New()
 
+	// Eagerly initialize the media key device (including the mandatory ~2s
+	// uinput warm-up on Linux) at startup instead of lazily on first press,
+	// so a missing/unreadable /dev/uinput is reported here with an
+	// actionable message instead of surfacing later as a silently dropped
+	// button press. Not fatal: launch_app commands don't depend on it, so a
+	// host without working uinput permissions can still run the server for
+	// app launching alone.
+	if err := exec.InitMediaKeys(); err != nil {
+		log.Printf("warning: media keys unavailable: %v", err)
+	}
+
 	srv := ws.NewServer(cfg.Password, st, apps, ex)
 
 	addr := ":" + strconv.Itoa(cfg.Port)

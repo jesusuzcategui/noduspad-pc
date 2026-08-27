@@ -66,3 +66,12 @@ type executeErrorMsg struct {
 	CommandID string `json:"command_id"`
 	Message   string `json:"message"`
 }
+
+// errorMsg is a generic outbound error for message types/handlers that
+// don't have a more specific error shape (unlike executeErrorMsg, which
+// carries a command_id). Used so a failure never leaves the client waiting
+// forever for a response that will never arrive.
+type errorMsg struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}

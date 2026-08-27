@@ -1,18 +1,63 @@
 package exec
 
-import "github.com/micmonay/keybd_event"
+import (
+	"fmt"
+	"sync"
+	"time"
 
-// pressMediaKey sends the OS-level virtual key press for key. key is
-// guaranteed valid by the caller (ValidMediaKey checked first).
-//
+	"github.com/micmonay/keybd_event"
+)
+
 // NOTE: the constant names documented in the plan (VK_MEDIA_PLAY_PAUSE,
 // VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK) do not exist in
 // github.com/micmonay/keybd_event v1.1.2. Verified via `go doc -all
 // github.com/micmonay/keybd_event`; the real exported names are
 // VK_PLAYPAUSE, VK_NEXTSONG, VK_PREVIOUSSONG, VK_VOLUMEUP, VK_VOLUMEDOWN,
 // and VK_MUTE.
+
+var (
+	kbOnce sync.Once
+	kb     keybd_event.KeyBonding
+	kbErr  error
+)
+
+// getKeyBonding lazily creates the process-wide keybd_event key bonding
+// exactly once, via sync.Once. The vendored library's README (and its own
+// example) call out that on Linux it is "very important" to wait 2 seconds
+// after NewKeyBonding() before the first key press, or the event is
+// silently dropped by the not-yet-registered uinput device. Doing this once
+// (instead of on every pressMediaKey call) means only the very first call
+// in the process pays that 2s cost, and every call after it reuses the same
+// binding — KeyBonding holds no OS handle itself (the uinput fd is a
+// package-level var in the vendored library, guarded by its own idempotent
+// initKeyBD() check), and SetKeys/AddKey/Clear all take pointer receivers
+// and overwrite the previous key selection, so reusing the same instance
+// across presses is safe.
+func getKeyBonding() (*keybd_event.KeyBonding, error) {
+	kbOnce.Do(func() {
+		kb, kbErr = keybd_event.NewKeyBonding()
+		if kbErr != nil {
+			kbErr = fmt.Errorf("initializing media key device (uinput): %w (see README's Linux setup section)", kbErr)
+			return
+		}
+		time.Sleep(2 * time.Second)
+	})
+	return &kb, kbErr
+}
+
+// InitMediaKeys eagerly triggers the one-time key bonding initialization
+// (including the mandatory ~2s uinput warm-up), so a missing/unreadable
+// /dev/uinput is discovered and reported at process startup instead of
+// surfacing as a silently dropped first press mid-session.
+func InitMediaKeys() error {
+	_, err := getKeyBonding()
+	return err
+}
+
+// pressMediaKey sends the OS-level virtual key press for key. key is
+// guaranteed valid by the caller (ValidMediaKey checked first).
 func pressMediaKey(key string) error {
-	kb, err := keybd_event.NewKeyBonding()
+	kbPtr, err := getKeyBonding()
 	if err != nil {
 		return err
 	}
@@ -33,6 +78,6 @@ func pressMediaKey(key string) error {
 		vk = keybd_event.VK_MUTE
 	}
 
-	kb.SetKeys(vk)
-	return kb.Launching()
+	kbPtr.SetKeys(vk)
+	return kbPtr.Launching()
 }

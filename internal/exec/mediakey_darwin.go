@@ -8,6 +8,14 @@ import (
 	"github.com/micmonay/keybd_event"
 )
 
+// InitMediaKeys exists so main.go can call it uniformly across platforms.
+// Darwin is not affected by finding 1 (the "wait 2s after NewKeyBonding()"
+// requirement is Linux/uinput-specific per the vendored library's README),
+// so there is nothing to eagerly initialize here.
+func InitMediaKeys() error {
+	return nil
+}
+
 // pressMediaKey sends the OS-level virtual key press for key. key is
 // guaranteed valid by the caller (ValidMediaKey checked first).
 //

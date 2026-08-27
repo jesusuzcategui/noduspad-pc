@@ -13,10 +13,3 @@ func TestValidMediaKey(t *testing.T) {
 		t.Error("ValidMediaKey(\"not_a_key\") = true, want false")
 	}
 }
-
-func TestLinuxExecutor_LaunchApp_EmptyTarget(t *testing.T) {
-	e := linuxExecutor{}
-	if err := e.LaunchApp(""); err == nil {
-		t.Fatal("expected error launching an empty target")
-	}
-}

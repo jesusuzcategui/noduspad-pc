@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -14,6 +15,24 @@ import (
 )
 
 var errUnknownKind = errors.New("unknown command kind")
+
+// maxMessageSize bounds a single inbound WS frame. This protocol's messages
+// (auth, CRUD payloads, execute) are all tiny JSON objects; 64KB is
+// generous headroom while still protecting the process from an
+// unauthenticated peer streaming an oversized frame before auth is even
+// evaluated.
+const maxMessageSize = 64 << 10
+
+// authReadTimeout bounds how long an upgraded-but-unauthenticated
+// connection can sit without sending its auth message, so a peer that
+// completes the WS upgrade and then sends nothing doesn't pin a goroutine
+// forever. This server listens on the LAN, not just localhost.
+const authReadTimeout = 10 * time.Second
+
+// messageReadTimeout bounds how long an authenticated connection can go
+// without sending any message. Kept longer than authReadTimeout since a
+// legitimate client may sit idle between button presses.
+const messageReadTimeout = 60 * time.Second
 
 type Server struct {
 	password string
@@ -51,6 +70,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authenticate(conn *websocket.Conn) bool {
+	conn.SetReadLimit(maxMessageSize)
+	_ = conn.SetReadDeadline(time.Now().Add(authReadTimeout))
+
 	var msg inbound
 	if err := conn.ReadJSON(&msg); err != nil || msg.Type != "auth" {
 		_ = conn.WriteJSON(authError{Type: "auth_error", Message: "expected auth message"})
@@ -65,6 +87,7 @@ func (s *Server) authenticate(conn *websocket.Conn) bool {
 
 func (s *Server) loop(conn *websocket.Conn) {
 	for {
+		_ = conn.SetReadDeadline(time.Now().Add(messageReadTimeout))
 		var msg inbound
 		if err := conn.ReadJSON(&msg); err != nil {
 			return
@@ -87,28 +110,71 @@ func (s *Server) handleMessage(conn *websocket.Conn, msg inbound) {
 		s.handleListApps(conn)
 	case "execute":
 		s.handleExecute(conn, msg)
+	default:
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: "unknown message type: " + msg.Type})
+	}
+}
+
+// validateKindAndTarget rejects a create/update request whose Kind isn't
+// one of the store's known kinds, or whose Target isn't a valid media key
+// when Kind is media_key. This closes off two problems: an unrecognized
+// kind being stored and only failing later at execute time, and a
+// launch_app command being created with an arbitrary target string that
+// linuxExecutor.LaunchApp would later exec directly.
+func validateKindAndTarget(kind store.Kind, target string) error {
+	switch kind {
+	case store.KindLaunchApp:
+		return nil
+	case store.KindMediaKey:
+		if !exec.ValidMediaKey(target) {
+			return errors.New("invalid media key target: " + target)
+		}
+		return nil
+	default:
+		return errUnknownKind
 	}
 }
 
 func (s *Server) handleListCommands(conn *websocket.Conn) {
 	cmds, err := s.store.List()
 	if err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
 		return
 	}
 	_ = conn.WriteJSON(commandsMsg{Type: "commands", Commands: toDTOs(cmds)})
 }
 
 func (s *Server) handleCreateCommand(conn *websocket.Conn, msg inbound) {
-	cmd, err := s.store.Create(msg.Label, store.Kind(msg.Kind), msg.Target)
+	kind := store.Kind(msg.Kind)
+	if err := validateKindAndTarget(kind, msg.Target); err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
+		return
+	}
+	cmd, err := s.store.Create(msg.Label, kind, msg.Target)
 	if err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
 		return
 	}
 	_ = conn.WriteJSON(commandChangedMsg{Type: "command_created", Command: toDTO(cmd)})
 }
 
 func (s *Server) handleUpdateCommand(conn *websocket.Conn, msg inbound) {
+	existing, found, err := s.store.Get(msg.ID)
+	if err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
+		return
+	}
+	if !found {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: "command not found: " + msg.ID})
+		return
+	}
+	if err := validateKindAndTarget(existing.Kind, msg.Target); err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
+		return
+	}
 	cmd, err := s.store.Update(msg.ID, msg.Label, msg.Target)
 	if err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
 		return
 	}
 	_ = conn.WriteJSON(commandChangedMsg{Type: "command_updated", Command: toDTO(cmd)})
@@ -116,6 +182,7 @@ func (s *Server) handleUpdateCommand(conn *websocket.Conn, msg inbound) {
 
 func (s *Server) handleDeleteCommand(conn *websocket.Conn, msg inbound) {
 	if err := s.store.Delete(msg.ID); err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
 		return
 	}
 	_ = conn.WriteJSON(commandDeletedMsg{Type: "command_deleted", ID: msg.ID})
@@ -124,6 +191,7 @@ func (s *Server) handleDeleteCommand(conn *websocket.Conn, msg inbound) {
 func (s *Server) handleListApps(conn *websocket.Conn) {
 	apps, err := s.apps.List()
 	if err != nil {
+		_ = conn.WriteJSON(errorMsg{Type: "error", Message: err.Error()})
 		return
 	}
 	dtos := make([]appDTO, len(apps))
