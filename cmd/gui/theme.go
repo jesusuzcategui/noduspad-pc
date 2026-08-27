@@ -38,6 +38,11 @@ func (noduspadTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) 
 			return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x0d} // rgba(255,255,255,0.05)
 		}
 		return color.NRGBA{R: 0x14, G: 0x14, B: 0x23, A: 0x09} // rgba(20,20,35,0.035)
+	case theme.ColorNameInputBorder:
+		if dark {
+			return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x1f} // rgba(255,255,255,0.12)
+		}
+		return color.NRGBA{R: 0x14, G: 0x14, B: 0x23, A: 0x1f} // rgba(20,20,35,0.12)
 	default:
 		return theme.DefaultTheme().Color(name, variant)
 	}

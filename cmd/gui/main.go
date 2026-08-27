@@ -46,12 +46,20 @@ func main() {
 	// aren't lost before the first "Iniciar" press.
 	cfgPath, err := guiconfig.DefaultPath()
 	if err != nil {
-		log.Fatalf("guiconfig: %v", err)
+		// Degrade gracefully (rare: no $HOME/$XDG_CONFIG_HOME) — same
+		// posture as the applog.New failure below: warn, keep going with
+		// blank fields and no persisted config/log path, rather than
+		// crashing the whole app over a missing config dir.
+		log.Printf("warning: guiconfig path unavailable: %v", err)
 	}
-	logPath := filepath.Join(filepath.Dir(cfgPath), "logs", "server.log")
-	logger, err := applog.New(logPath)
-	if err != nil {
-		log.Printf("warning: event log unavailable: %v", err)
+
+	var logger *applog.Logger
+	if cfgPath != "" {
+		logPath := filepath.Join(filepath.Dir(cfgPath), "logs", "server.log")
+		logger, err = applog.New(logPath)
+		if err != nil {
+			log.Printf("warning: event log unavailable: %v", err)
+		}
 	}
 	if logger != nil {
 		defer logger.Close()
@@ -85,8 +93,15 @@ func main() {
 	toggleButton := widget.NewButton(s.Start, nil)
 
 	appendEvent := func(kind, detail string) {
-		line := fmt.Sprintf("%s %s %s\n", time.Now().Format("15:04:05"), kind, detail)
-		eventsList.SetText(eventsList.Text + line)
+		// onEvent is invoked by internal/ws.Server from the per-connection
+		// HTTP goroutine, not Fyne's main loop — Fyne 2.8.1 requires
+		// fyne.Do() to wrap any UI mutation made from a background
+		// goroutine (see fyne.Do doc: "required when a background process
+		// wishes to adjust graphical elements").
+		fyne.Do(func() {
+			line := fmt.Sprintf("%s %s %s\n", time.Now().Format("15:04:05"), kind, detail)
+			eventsList.SetText(eventsList.Text + line)
+		})
 		if logger != nil {
 			logger.Log(applog.Event{Time: time.Now(), Kind: kind, Detail: detail})
 		}
@@ -102,7 +117,15 @@ func main() {
 			port = 7070
 		}
 
-		_ = guiconfig.Save(cfgPath, guiconfig.Config{Port: port, Password: password})
+		// Config save failure surfaces inline but must not block starting
+		// the server — per spec, "status shows an error inline, but the
+		// server still starts". saveWarning is folded into the running
+		// status text set further down so both are visible; a save
+		// failure is transient UI feedback, not fatal.
+		saveWarning := ""
+		if err := guiconfig.Save(cfgPath, guiconfig.Config{Port: port, Password: password}); err != nil {
+			saveWarning = fmt.Sprintf(s.StatusError, err.Error()) + " "
+		}
 
 		commandsPath, err := defaultCommandsPath()
 		if err != nil {
@@ -119,12 +142,21 @@ func main() {
 
 		go func() {
 			if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				statusLabel.SetText(fmt.Sprintf(s.StatusError, err.Error()))
-				toggleButton.SetText(s.Start)
+				// Runs on the ListenAndServe goroutine, not Fyne's main
+				// loop — wrap UI mutations in fyne.Do() (same requirement
+				// as appendEvent above). Also reset httpServer to nil here:
+				// without it, toggleButton.OnTapped still sees a non-nil
+				// httpServer after a bind failure and calls stop() (a
+				// no-op) instead of start() on the next click.
+				fyne.Do(func() {
+					statusLabel.SetText(fmt.Sprintf(s.StatusError, err.Error()))
+					toggleButton.SetText(s.Start)
+					httpServer = nil
+				})
 			}
 		}()
 
-		statusLabel.SetText(fmt.Sprintf(s.StatusRunning, port))
+		statusLabel.SetText(saveWarning + fmt.Sprintf(s.StatusRunning, port))
 		toggleButton.SetText(s.Stop)
 	}
 
