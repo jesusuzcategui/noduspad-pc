@@ -11,6 +11,13 @@ type Config struct {
 	Port         int
 	Password     string
 	CommandsPath string
+	// PortExplicit reports whether --port was passed explicitly on the
+	// command line. Port always carries a usable value (7070 by default),
+	// so callers that want to apply their own fallback default only when
+	// the user didn't choose a port themselves (e.g. main.go falling back
+	// to the GUI's saved port) can't tell "default" from "explicitly typed
+	// --port 7070" by looking at Port alone — they need this flag instead.
+	PortExplicit bool
 }
 
 // Load parses server config from CLI args, falling back to the
@@ -39,5 +46,12 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		path = filepath.Join(dir, "noduspad-pc", "commands.json")
 	}
 
-	return Config{Port: *port, Password: *password, CommandsPath: path}, nil
+	portExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portExplicit = true
+		}
+	})
+
+	return Config{Port: *port, Password: *password, CommandsPath: path, PortExplicit: portExplicit}, nil
 }

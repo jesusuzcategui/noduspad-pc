@@ -21,6 +21,20 @@ import (
 func main() {
 	cfg, err := config.Load(os.Args[1:], os.Getenv)
 	guiPath, guiPathErr := guiconfig.DefaultPath()
+
+	// Load the GUI's saved config once, up front — both the password and
+	// port fallbacks below need it. guiconfig.Load never errors (it
+	// returns a zero-value Config for a missing/corrupt file), so
+	// haveGUICfg just tracks whether DefaultPath() itself resolved.
+	var guiCfg guiconfig.Config
+	haveGUICfg := false
+	if guiPathErr == nil {
+		if gc, lerr := guiconfig.Load(guiPath); lerr == nil {
+			guiCfg = gc
+			haveGUICfg = true
+		}
+	}
+
 	if err != nil {
 		// No password via flag/env — try the GUI's saved config before
 		// giving up. Flags/env still win when present: fallbackArgs starts
@@ -30,18 +44,25 @@ func main() {
 		// config.Load (rather than hand-building a Config here) reuses its
 		// own default-path resolution for CommandsPath instead of
 		// duplicating that logic.
-		if guiPathErr == nil {
-			if guiCfg, lerr := guiconfig.Load(guiPath); lerr == nil && guiCfg.Password != "" {
-				fallbackArgs := append(append([]string{}, os.Args[1:]...), "--password", guiCfg.Password)
-				if fcfg, ferr := config.Load(fallbackArgs, os.Getenv); ferr == nil {
-					cfg = fcfg
-					err = nil
-				}
+		if haveGUICfg && guiCfg.Password != "" {
+			fallbackArgs := append(append([]string{}, os.Args[1:]...), "--password", guiCfg.Password)
+			if fcfg, ferr := config.Load(fallbackArgs, os.Getenv); ferr == nil {
+				cfg = fcfg
+				err = nil
 			}
 		}
 	}
 	if err != nil {
 		log.Fatalf("config: %v", err)
+	}
+
+	// Same fallback layer for --port: config.Load always resolves a usable
+	// Port (7070 by default), so PortExplicit is the only way to tell
+	// "user didn't pass --port" from "user passed --port 7070". When it
+	// wasn't given explicitly, prefer the GUI's saved port; if that's also
+	// unset, cfg.Port already holds config.Load's own default.
+	if !cfg.PortExplicit && haveGUICfg && guiCfg.Port != 0 {
+		cfg.Port = guiCfg.Port
 	}
 
 	st := store.New(cfg.CommandsPath)
@@ -66,7 +87,10 @@ func main() {
 	var logger *applog.Logger
 	if guiPathErr == nil {
 		logPath := filepath.Join(filepath.Dir(guiPath), "logs", "server.log")
-		if l, lerr := applog.New(logPath); lerr == nil {
+		l, lerr := applog.New(logPath)
+		if lerr != nil {
+			log.Printf("warning: event log unavailable: %v", lerr)
+		} else {
 			logger = l
 			defer logger.Close()
 		}
