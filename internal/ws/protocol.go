@@ -22,3 +22,25 @@ type authError struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
 }
+
+type commandDTO struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+}
+
+type commandsMsg struct {
+	Type     string       `json:"type"`
+	Commands []commandDTO `json:"commands"`
+}
+
+type commandChangedMsg struct {
+	Type    string     `json:"type"`
+	Command commandDTO `json:"command"`
+}
+
+type commandDeletedMsg struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}

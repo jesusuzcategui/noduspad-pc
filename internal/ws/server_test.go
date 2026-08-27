@@ -95,3 +95,54 @@ func TestAuth_MalformedFirstMessage(t *testing.T) {
 		t.Errorf("resp = %v, want type=auth_error for malformed input", resp)
 	}
 }
+
+func authedConn(t *testing.T, ts *httptest.Server, password string) *websocket.Conn {
+	t.Helper()
+	conn := dial(t, ts)
+	_ = conn.WriteJSON(map[string]string{"type": "auth", "password": password})
+	var resp map[string]string
+	_ = conn.ReadJSON(&resp)
+	return conn
+}
+
+func TestCommands_CreateListUpdateDelete(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{
+		"type": "create_command", "label": "Abrir Discord", "kind": "launch_app", "target": "discord",
+	})
+	var created map[string]any
+	if err := conn.ReadJSON(&created); err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if created["type"] != "command_created" {
+		t.Fatalf("resp = %v, want type=command_created", created)
+	}
+	cmd := created["command"].(map[string]any)
+	id := cmd["id"].(string)
+
+	_ = conn.WriteJSON(map[string]string{"type": "list_commands"})
+	var listed map[string]any
+	_ = conn.ReadJSON(&listed)
+	cmds := listed["commands"].([]any)
+	if len(cmds) != 1 {
+		t.Fatalf("list_commands = %v, want 1 command", cmds)
+	}
+
+	_ = conn.WriteJSON(map[string]string{"type": "update_command", "id": id, "label": "Discord (nuevo)", "target": "discord"})
+	var updated map[string]any
+	_ = conn.ReadJSON(&updated)
+	if updated["type"] != "command_updated" {
+		t.Fatalf("resp = %v, want type=command_updated", updated)
+	}
+
+	_ = conn.WriteJSON(map[string]string{"type": "delete_command", "id": id})
+	var deleted map[string]any
+	_ = conn.ReadJSON(&deleted)
+	if deleted["type"] != "command_deleted" {
+		t.Fatalf("resp = %v, want type=command_deleted", deleted)
+	}
+}

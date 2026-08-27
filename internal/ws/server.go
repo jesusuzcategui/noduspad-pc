@@ -71,6 +71,57 @@ func (s *Server) loop(conn *websocket.Conn) {
 }
 
 func (s *Server) handleMessage(conn *websocket.Conn, msg inbound) {
-	// Task 5/6 add cases here (list_commands, create_command, update_command,
-	// delete_command, list_apps, execute). Unknown types are ignored for now.
+	switch msg.Type {
+	case "list_commands":
+		s.handleListCommands(conn)
+	case "create_command":
+		s.handleCreateCommand(conn, msg)
+	case "update_command":
+		s.handleUpdateCommand(conn, msg)
+	case "delete_command":
+		s.handleDeleteCommand(conn, msg)
+	}
+}
+
+func (s *Server) handleListCommands(conn *websocket.Conn) {
+	cmds, err := s.store.List()
+	if err != nil {
+		return
+	}
+	_ = conn.WriteJSON(commandsMsg{Type: "commands", Commands: toDTOs(cmds)})
+}
+
+func (s *Server) handleCreateCommand(conn *websocket.Conn, msg inbound) {
+	cmd, err := s.store.Create(msg.Label, store.Kind(msg.Kind), msg.Target)
+	if err != nil {
+		return
+	}
+	_ = conn.WriteJSON(commandChangedMsg{Type: "command_created", Command: toDTO(cmd)})
+}
+
+func (s *Server) handleUpdateCommand(conn *websocket.Conn, msg inbound) {
+	cmd, err := s.store.Update(msg.ID, msg.Label, msg.Target)
+	if err != nil {
+		return
+	}
+	_ = conn.WriteJSON(commandChangedMsg{Type: "command_updated", Command: toDTO(cmd)})
+}
+
+func (s *Server) handleDeleteCommand(conn *websocket.Conn, msg inbound) {
+	if err := s.store.Delete(msg.ID); err != nil {
+		return
+	}
+	_ = conn.WriteJSON(commandDeletedMsg{Type: "command_deleted", ID: msg.ID})
+}
+
+func toDTO(c store.Command) commandDTO {
+	return commandDTO{ID: c.ID, Label: c.Label, Kind: string(c.Kind), Target: c.Target}
+}
+
+func toDTOs(cmds []store.Command) []commandDTO {
+	out := make([]commandDTO, len(cmds))
+	for i, c := range cmds {
+		out[i] = toDTO(c)
+	}
+	return out
 }
