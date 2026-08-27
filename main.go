@@ -5,17 +5,41 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
+	"time"
 
 	"noduspad-pc/internal/applister"
+	"noduspad-pc/internal/applog"
 	"noduspad-pc/internal/config"
 	"noduspad-pc/internal/exec"
+	"noduspad-pc/internal/guiconfig"
 	"noduspad-pc/internal/store"
 	"noduspad-pc/internal/ws"
 )
 
 func main() {
 	cfg, err := config.Load(os.Args[1:], os.Getenv)
+	guiPath, guiPathErr := guiconfig.DefaultPath()
+	if err != nil {
+		// No password via flag/env — try the GUI's saved config before
+		// giving up. Flags/env still win when present: fallbackArgs starts
+		// from the original os.Args[1:] and only appends --password, so any
+		// --port/--commands-file the user already gave (and env-derived
+		// values baked into cfg's flag defaults) are preserved. Re-running
+		// config.Load (rather than hand-building a Config here) reuses its
+		// own default-path resolution for CommandsPath instead of
+		// duplicating that logic.
+		if guiPathErr == nil {
+			if guiCfg, lerr := guiconfig.Load(guiPath); lerr == nil && guiCfg.Password != "" {
+				fallbackArgs := append(append([]string{}, os.Args[1:]...), "--password", guiCfg.Password)
+				if fcfg, ferr := config.Load(fallbackArgs, os.Getenv); ferr == nil {
+					cfg = fcfg
+					err = nil
+				}
+			}
+		}
+	}
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
@@ -35,7 +59,27 @@ func main() {
 		log.Printf("warning: media keys unavailable: %v", err)
 	}
 
-	srv := ws.NewServer(cfg.Password, st, apps, ex, nil)
+	// Reuse the same event log the GUI writes to (Task 4/5): a
+	// logs/server.log sibling to config.json's directory, opened once at
+	// startup. Failure to open it is a silent no-op — the event log is a
+	// convenience, not load-bearing for the server's actual function.
+	var logger *applog.Logger
+	if guiPathErr == nil {
+		logPath := filepath.Join(filepath.Dir(guiPath), "logs", "server.log")
+		if l, lerr := applog.New(logPath); lerr == nil {
+			logger = l
+			defer logger.Close()
+		}
+	}
+
+	var onEvent func(kind, detail string)
+	if logger != nil {
+		onEvent = func(kind, detail string) {
+			logger.Log(applog.Event{Time: time.Now(), Kind: kind, Detail: detail})
+		}
+	}
+
+	srv := ws.NewServer(cfg.Password, st, apps, ex, onEvent)
 
 	addr := ":" + strconv.Itoa(cfg.Port)
 	log.Printf("noduspad-pc listening on %s (commands: %s)", addr, cfg.CommandsPath)
