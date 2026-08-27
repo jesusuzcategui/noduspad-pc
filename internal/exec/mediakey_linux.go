@@ -19,6 +19,13 @@ var (
 	kbOnce sync.Once
 	kb     keybd_event.KeyBonding
 	kbErr  error
+	// kbMu guards the SetKeys+Launching pair below. Reusing a single
+	// KeyBonding across presses (see getKeyBonding's doc comment) is only
+	// safe if callers serialize on it: two WS connections each run in their
+	// own goroutine, so concurrent pressMediaKey calls could otherwise race
+	// one goroutine's SetKeys against another's Launching on the same
+	// shared kb.
+	kbMu sync.Mutex
 )
 
 // getKeyBonding lazily creates the process-wide keybd_event key bonding
@@ -32,7 +39,11 @@ var (
 // package-level var in the vendored library, guarded by its own idempotent
 // initKeyBD() check), and SetKeys/AddKey/Clear all take pointer receivers
 // and overwrite the previous key selection, so reusing the same instance
-// across presses is safe.
+// across presses is safe *as long as callers serialize on kbMu* — see
+// pressMediaKey, which holds kbMu for its SetKeys+Launching pair. Without
+// that lock, two WS connections (each running in its own goroutine) could
+// race one goroutine's SetKeys against another's Launching on this shared
+// kb.
 func getKeyBonding() (*keybd_event.KeyBonding, error) {
 	kbOnce.Do(func() {
 		kb, kbErr = keybd_event.NewKeyBonding()
@@ -78,6 +89,8 @@ func pressMediaKey(key string) error {
 		vk = keybd_event.VK_MUTE
 	}
 
+	kbMu.Lock()
+	defer kbMu.Unlock()
 	kbPtr.SetKeys(vk)
 	return kbPtr.Launching()
 }
