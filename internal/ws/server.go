@@ -3,6 +3,7 @@ package ws
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net/http"
 
 	"github.com/gorilla/websocket"
@@ -11,6 +12,8 @@ import (
 	"noduspad-pc/internal/exec"
 	"noduspad-pc/internal/store"
 )
+
+var errUnknownKind = errors.New("unknown command kind")
 
 type Server struct {
 	password string
@@ -80,6 +83,10 @@ func (s *Server) handleMessage(conn *websocket.Conn, msg inbound) {
 		s.handleUpdateCommand(conn, msg)
 	case "delete_command":
 		s.handleDeleteCommand(conn, msg)
+	case "list_apps":
+		s.handleListApps(conn)
+	case "execute":
+		s.handleExecute(conn, msg)
 	}
 }
 
@@ -112,6 +119,42 @@ func (s *Server) handleDeleteCommand(conn *websocket.Conn, msg inbound) {
 		return
 	}
 	_ = conn.WriteJSON(commandDeletedMsg{Type: "command_deleted", ID: msg.ID})
+}
+
+func (s *Server) handleListApps(conn *websocket.Conn) {
+	apps, err := s.apps.List()
+	if err != nil {
+		return
+	}
+	dtos := make([]appDTO, len(apps))
+	for i, a := range apps {
+		dtos[i] = appDTO{ID: a.ID, Name: a.Name, Icon: a.Icon}
+	}
+	_ = conn.WriteJSON(appsMsg{Type: "apps", Apps: dtos})
+}
+
+func (s *Server) handleExecute(conn *websocket.Conn, msg inbound) {
+	cmd, found, err := s.store.Get(msg.CommandID)
+	if err != nil || !found {
+		_ = conn.WriteJSON(executeErrorMsg{Type: "execute_error", CommandID: msg.CommandID, Message: "comando no encontrado"})
+		return
+	}
+
+	var execErr error
+	switch cmd.Kind {
+	case store.KindLaunchApp:
+		execErr = s.exec.LaunchApp(cmd.Target)
+	case store.KindMediaKey:
+		execErr = s.exec.MediaKey(cmd.Target)
+	default:
+		execErr = errUnknownKind
+	}
+
+	if execErr != nil {
+		_ = conn.WriteJSON(executeErrorMsg{Type: "execute_error", CommandID: msg.CommandID, Message: execErr.Error()})
+		return
+	}
+	_ = conn.WriteJSON(executeOKMsg{Type: "execute_ok", CommandID: msg.CommandID})
 }
 
 func toDTO(c store.Command) commandDTO {

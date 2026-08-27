@@ -44,3 +44,25 @@ type commandDeletedMsg struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 }
+
+type appDTO struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Icon string `json:"icon,omitempty"`
+}
+
+type appsMsg struct {
+	Type string   `json:"type"`
+	Apps []appDTO `json:"apps"`
+}
+
+type executeOKMsg struct {
+	Type      string `json:"type"`
+	CommandID string `json:"command_id"`
+}
+
+type executeErrorMsg struct {
+	Type      string `json:"type"`
+	CommandID string `json:"command_id"`
+	Message   string `json:"message"`
+}

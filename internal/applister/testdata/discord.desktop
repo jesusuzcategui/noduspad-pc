@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=Discord
+Exec=discord --start-minimized %U
+Type=Application

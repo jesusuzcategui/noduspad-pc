@@ -146,3 +146,52 @@ func TestCommands_CreateListUpdateDelete(t *testing.T) {
 		t.Fatalf("resp = %v, want type=command_deleted", deleted)
 	}
 }
+
+func TestExecute_UnknownCommandID(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{"type": "execute", "command_id": "nope"})
+	var resp map[string]any
+	_ = conn.ReadJSON(&resp)
+	if resp["type"] != "execute_error" {
+		t.Errorf("resp = %v, want type=execute_error", resp)
+	}
+}
+
+func TestExecute_KnownCommandRunsExecutor(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{
+		"type": "create_command", "label": "Play/Pause", "kind": "media_key", "target": "play_pause",
+	})
+	var created map[string]any
+	_ = conn.ReadJSON(&created)
+	id := created["command"].(map[string]any)["id"].(string)
+
+	_ = conn.WriteJSON(map[string]string{"type": "execute", "command_id": id})
+	var resp map[string]any
+	_ = conn.ReadJSON(&resp)
+	if resp["type"] != "execute_ok" {
+		t.Errorf("resp = %v, want type=execute_ok", resp)
+	}
+}
+
+func TestListApps(t *testing.T) {
+	ts, closeFn := newTestServer(t, "secret")
+	defer closeFn()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+
+	_ = conn.WriteJSON(map[string]string{"type": "list_apps"})
+	var resp map[string]any
+	_ = conn.ReadJSON(&resp)
+	if resp["type"] != "apps" {
+		t.Errorf("resp = %v, want type=apps", resp)
+	}
+}
