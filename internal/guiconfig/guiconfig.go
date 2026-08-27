@@ -11,7 +11,7 @@ type Config struct {
 	Password string `json:"password"`
 }
 
-// DefaultPath returns ~/.config/nodospad-pc/config.json (or the OS
+// DefaultPath returns ~/.config/noduspad-pc/config.json (or the OS
 // equivalent) — the same base directory internal/store already uses for
 // commands.json, so this plan doesn't introduce a second config location.
 func DefaultPath() (string, error) {
