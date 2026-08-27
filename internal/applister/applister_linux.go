@@ -16,6 +16,11 @@ type LinuxAppLister struct {
 	Dirs []string
 }
 
+// New returns the AppLister for the current OS.
+func New() AppLister {
+	return NewLinux()
+}
+
 // NewLinux returns a LinuxAppLister pointed at the standard system and
 // per-user XDG application directories.
 func NewLinux() *LinuxAppLister {
