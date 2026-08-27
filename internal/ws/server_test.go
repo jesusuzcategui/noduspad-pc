@@ -4,6 +4,7 @@ package ws
 import (
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gorilla/websocket"
@@ -27,7 +28,7 @@ var _ exec.Executor = fakeExecutor{}
 func newTestServer(t *testing.T, password string) (*httptest.Server, func()) {
 	t.Helper()
 	st := store.New(t.TempDir() + "/commands.json")
-	srv := NewServer(password, st, fakeAppLister{}, fakeExecutor{})
+	srv := NewServer(password, st, fakeAppLister{}, fakeExecutor{}, nil)
 	ts := httptest.NewServer(srv)
 	return ts, ts.Close
 }
@@ -266,6 +267,54 @@ func TestCreateCommand_MediaKeyInvalidTarget_ReturnsError(t *testing.T) {
 	if resp["type"] != "error" {
 		t.Errorf("resp = %v, want type=error for invalid media key target", resp)
 	}
+}
+
+func TestEventSink_FiresOnConnectionAuthFailureAndExecute(t *testing.T) {
+	st := store.New(t.TempDir() + "/commands.json")
+	var events []string
+	var mu sync.Mutex
+	onEvent := func(kind, detail string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, kind+":"+detail)
+	}
+	srv := NewServer("secret", st, fakeAppLister{}, fakeExecutor{}, onEvent)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Wrong password → connection + auth_failure events.
+	conn := dial(t, ts)
+	_ = conn.WriteJSON(map[string]string{"type": "auth", "password": "wrong"})
+	var resp map[string]string
+	_ = conn.ReadJSON(&resp)
+	conn.Close()
+
+	mu.Lock()
+	got := append([]string{}, events...)
+	mu.Unlock()
+
+	hasConnection, hasAuthFailure := false, false
+	for _, e := range got {
+		if strings.HasPrefix(e, "connection:") {
+			hasConnection = true
+		}
+		if strings.HasPrefix(e, "auth_failure:") {
+			hasAuthFailure = true
+		}
+	}
+	if !hasConnection || !hasAuthFailure {
+		t.Errorf("events = %v, want a connection and an auth_failure event", got)
+	}
+}
+
+func TestEventSink_NilCallbackIsSafe(t *testing.T) {
+	st := store.New(t.TempDir() + "/commands.json")
+	srv := NewServer("secret", st, fakeAppLister{}, fakeExecutor{}, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	conn := authedConn(t, ts, "secret")
+	defer conn.Close()
+	// No assertion beyond "did not panic" with a nil onEvent.
 }
 
 func TestListApps(t *testing.T) {

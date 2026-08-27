@@ -4,6 +4,7 @@ package ws
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -40,9 +41,13 @@ type Server struct {
 	apps     applister.AppLister
 	exec     exec.Executor
 	upgrader websocket.Upgrader
+	onEvent  func(kind, detail string)
 }
 
-func NewServer(password string, st *store.Store, apps applister.AppLister, ex exec.Executor) *Server {
+func NewServer(password string, st *store.Store, apps applister.AppLister, ex exec.Executor, onEvent func(kind, detail string)) *Server {
+	if onEvent == nil {
+		onEvent = func(string, string) {}
+	}
 	return &Server{
 		password: password,
 		store:    st,
@@ -53,6 +58,7 @@ func NewServer(password string, st *store.Store, apps applister.AppLister, ex ex
 			// no real protection here and blocks the RN WebView/native client.
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
+		onEvent: onEvent,
 	}
 }
 
@@ -62,6 +68,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	s.onEvent("connection", "client="+r.RemoteAddr)
 
 	if !s.authenticate(conn) {
 		return
@@ -75,10 +82,12 @@ func (s *Server) authenticate(conn *websocket.Conn) bool {
 
 	var msg inbound
 	if err := conn.ReadJSON(&msg); err != nil || msg.Type != "auth" {
+		s.onEvent("auth_failure", "malformed auth message")
 		_ = conn.WriteJSON(authError{Type: "auth_error", Message: "expected auth message"})
 		return false
 	}
 	if subtle.ConstantTimeCompare([]byte(msg.Password), []byte(s.password)) != 1 {
+		s.onEvent("auth_failure", "incorrect password")
 		_ = conn.WriteJSON(authError{Type: "auth_error", Message: "incorrect password"})
 		return false
 	}
@@ -204,6 +213,7 @@ func (s *Server) handleListApps(conn *websocket.Conn) {
 func (s *Server) handleExecute(conn *websocket.Conn, msg inbound) {
 	cmd, found, err := s.store.Get(msg.CommandID)
 	if err != nil || !found {
+		s.onEvent("command_executed", fmt.Sprintf("id=%s result=error message=%q", msg.CommandID, "comando no encontrado"))
 		_ = conn.WriteJSON(executeErrorMsg{Type: "execute_error", CommandID: msg.CommandID, Message: "comando no encontrado"})
 		return
 	}
@@ -219,9 +229,11 @@ func (s *Server) handleExecute(conn *websocket.Conn, msg inbound) {
 	}
 
 	if execErr != nil {
+		s.onEvent("command_executed", fmt.Sprintf("id=%s kind=%s target=%s result=error message=%q", cmd.ID, cmd.Kind, cmd.Target, execErr.Error()))
 		_ = conn.WriteJSON(executeErrorMsg{Type: "execute_error", CommandID: msg.CommandID, Message: execErr.Error()})
 		return
 	}
+	s.onEvent("command_executed", fmt.Sprintf("id=%s kind=%s target=%s result=ok", cmd.ID, cmd.Kind, cmd.Target))
 	_ = conn.WriteJSON(executeOKMsg{Type: "execute_ok", CommandID: msg.CommandID})
 }
 

@@ -35,7 +35,7 @@ func main() {
 		log.Printf("warning: media keys unavailable: %v", err)
 	}
 
-	srv := ws.NewServer(cfg.Password, st, apps, ex)
+	srv := ws.NewServer(cfg.Password, st, apps, ex, nil)
 
 	addr := ":" + strconv.Itoa(cfg.Port)
 	log.Printf("noduspad-pc listening on %s (commands: %s)", addr, cfg.CommandsPath)
