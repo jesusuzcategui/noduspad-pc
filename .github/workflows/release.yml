@@ -73,6 +73,15 @@ jobs:
       - name: Install fyne-cross
         run: go install github.com/fyne-io/fyne-cross@latest
 
+      # fyne-cross's own -ldflags passthrough mangles a -X value with an
+      # embedded space (confirmed live in this workflow: "-X flag requires
+      # argument of the form importpath.name=value" — the value never
+      # reaches `go build` intact through fyne-cross -> Docker). Writing
+      # the version directly into the source file sidesteps that broken
+      # passthrough entirely instead of fighting its quoting.
+      - name: Embed version in internal/version
+        run: sed -i "s/var Version = \"dev\"/var Version = \"${{ steps.version.outputs.version }}\"/" internal/version/version.go
+
       - name: Build with fyne-cross (linux/${{ matrix.arch }})
         run: |
           fyne-cross linux \
@@ -81,7 +90,6 @@ jobs:
             -icon=cmd/gui/icon.png \
             -name=${{ env.APP_NAME }} \
             -app-version=${{ steps.version.outputs.version }} \
-            -ldflags="-X noduspad-pc/internal/version.Version=${{ steps.version.outputs.version }}" \
             ./cmd/gui
 
       - name: Package .deb and .AppImage
@@ -122,6 +130,12 @@ jobs:
       - name: Install fyne-cross
         run: go install github.com/fyne-io/fyne-cross@latest
 
+      # See the linux job's identical step for why: fyne-cross's -ldflags
+      # passthrough mangles a -X value, so the version is written directly
+      # into the source file instead.
+      - name: Embed version in internal/version
+        run: sed -i "s/var Version = \"dev\"/var Version = \"${{ steps.version.outputs.version }}\"/" internal/version/version.go
+
       - name: Build with fyne-cross (windows/amd64)
         run: |
           fyne-cross windows \
@@ -130,7 +144,6 @@ jobs:
             -icon=cmd/gui/icon.png \
             -name=${{ env.APP_NAME }} \
             -app-version=${{ steps.version.outputs.version }} \
-            -ldflags="-X noduspad-pc/internal/version.Version=${{ steps.version.outputs.version }}" \
             ./cmd/gui
 
       - name: Stage the bare .exe as the release asset
