@@ -24,6 +24,13 @@ import (
 	"noduspad-pc/internal/ws"
 )
 
+// appID is passed to app.NewWithID so the Wayland compositor's window
+// manager (KDE/KWin) can resolve this window's taskbar icon by matching
+// this ID against an installed .desktop file's StartupWMClass — Fyne's
+// runtime SetIcon calls alone don't set the taskbar icon under Wayland,
+// only the window-manager's app_id -> .desktop lookup does.
+const appID = "com.noduspadpc.gui"
+
 // maxEventLines bounds the events panel to roughly the spec's "last ~20
 // lines" — eventsLines is a ring of at most this many entries, so
 // appendEvent's SetText rebuild stays O(20) per call instead of growing
@@ -60,10 +67,11 @@ func main() {
 		defer logger.Close()
 	}
 
-	a := app.New()
+	a := app.NewWithID(appID)
 	a.Settings().SetTheme(noduspadTheme{})
 	a.SetIcon(appIcon())
 	w := a.NewWindow(s.Title)
+	w.SetIcon(appIcon())
 
 	cfg, _ := guiconfig.Load(cfgPath)
 
@@ -230,7 +238,10 @@ func main() {
 	passwordEntry.OnChanged = func(string) { updateButtonEnabled() }
 	updateButtonEnabled()
 
-	content := container.NewVBox(
+	// Border layout (not VBox) so the events scroll area gets all the
+	// window's remaining vertical space instead of shrinking to its
+	// natural minimum height inside a plain top-to-bottom stack.
+	topSection := container.NewVBox(
 		widget.NewLabel(s.Port),
 		portEntry,
 		widget.NewLabel(s.Password),
@@ -239,14 +250,15 @@ func main() {
 		statusLabel,
 		saveWarningLabel,
 		widget.NewLabel(s.Events),
-		container.NewVScroll(eventsList),
 	)
+	eventsScroll := container.NewVScroll(eventsList)
+	content := container.NewBorder(topSection, nil, nil, nil, eventsScroll)
 
 	w.SetContent(content)
 	w.SetCloseIntercept(func() {
 		stop()
 		w.Close()
 	})
-	w.Resize(fyne.NewSize(420, 520))
+	w.Resize(fyne.NewSize(420, 620))
 	w.ShowAndRun()
 }

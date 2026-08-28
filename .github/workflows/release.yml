@@ -1,0 +1,230 @@
+# .github/workflows/release.yml
+#
+# Builds cmd/gui for all target platforms and attaches the packaged
+# artifacts to the GitHub Release created for a pushed `vX.Y.Z` tag.
+# Push-to-main does NOT trigger this — tag pushes only.
+#
+# Verification status (2026-08-28, see
+# .superpowers/sdd/2026-08-27-noduspad-pc-gui/release-pipeline-report.md
+# for the full account):
+#   - linux amd64: fyne-cross build, .deb, and .AppImage all verified for
+#     real, end-to-end, using the exact .github/scripts/package-linux.sh
+#     this workflow calls (dockerd rootful, ubuntu:24.04 container).
+#   - linux arm64: fyne-cross build verified for real (produced a genuine
+#     aarch64 ELF via zig cross-compilation, no emulation needed). The
+#     .deb/.AppImage packaging step was NOT executed for arm64 locally —
+#     no aarch64 execution capability in the sandbox. It runs on the
+#     native ubuntu-24.04-arm runner here, which should behave like the
+#     verified amd64 path since the packaging script is arch-parameterized,
+#     but that specific combination is unverified.
+#   - windows amd64: fyne-cross build verified for real — produced a
+#     genuine PE32+ GUI .exe with the icon embedded. No extra packaging
+#     needed (per explicit request: bare .exe, no installer).
+#   - darwin (amd64 + arm64): NOT locally build-verified — fyne-cross's
+#     darwin target requires an Apple-licensed Xcode SDK that can't be
+#     redistributed in CI, so this workflow instead uses native macOS
+#     GitHub-hosted runners with the modern `fyne.io/tools/cmd/fyne`
+#     CLI's `package --target darwin`. Confirmed locally that this exact
+#     command fails immediately and clearly on a non-macOS host (missing
+#     macOS clang/SDK), which is expected — it is written per documented
+#     fyne CLI syntax, not locally build-verified end-to-end.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: '1.23'
+  APP_ID: com.noduspadpc.gui
+  APP_NAME: noduspad-pc-gui
+
+jobs:
+  # -----------------------------------------------------------------
+  # Linux: .tar.xz (fyne-cross native output) + .deb + .AppImage,
+  # for amd64 and arm64, each on its matching native runner (no QEMU).
+  # -----------------------------------------------------------------
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Derive version from tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install fyne-cross
+        run: go install github.com/fyne-io/fyne-cross@latest
+
+      - name: Build with fyne-cross (linux/${{ matrix.arch }})
+        run: |
+          fyne-cross linux \
+            -arch=${{ matrix.arch }} \
+            -app-id=${{ env.APP_ID }} \
+            -icon=cmd/gui/icon.png \
+            -name=${{ env.APP_NAME }} \
+            -app-version=${{ steps.version.outputs.version }} \
+            ./cmd/gui
+
+      - name: Package .deb and .AppImage
+        run: |
+          chmod +x .github/scripts/package-linux.sh
+          .github/scripts/package-linux.sh ${{ matrix.arch }} ${{ steps.version.outputs.version }}
+
+      - name: Rename tar.xz for a unique release asset name
+        run: |
+          cp "fyne-cross/dist/linux-${{ matrix.arch }}/${{ env.APP_NAME }}.tar.xz" \
+             "dist-packages/${{ env.APP_NAME }}-linux-${{ matrix.arch }}.tar.xz"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist-packages/*
+          if-no-files-found: error
+
+  # -----------------------------------------------------------------
+  # Windows: bare .exe (icon embedded by fyne-cross), no installer —
+  # explicit choice, not NSIS. Cross-built from an ubuntu-latest runner
+  # via fyne-cross's windows docker image (mingw-w64 toolchain,
+  # no macOS-SDK-style licensing blocker like darwin has).
+  # -----------------------------------------------------------------
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Derive version from tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install fyne-cross
+        run: go install github.com/fyne-io/fyne-cross@latest
+
+      - name: Build with fyne-cross (windows/amd64)
+        run: |
+          fyne-cross windows \
+            -arch=amd64 \
+            -app-id=${{ env.APP_ID }} \
+            -icon=cmd/gui/icon.png \
+            -name=${{ env.APP_NAME }} \
+            -app-version=${{ steps.version.outputs.version }} \
+            ./cmd/gui
+
+      - name: Stage the bare .exe as the release asset
+        run: |
+          mkdir -p dist-packages
+          cp "fyne-cross/bin/windows-amd64/${{ env.APP_NAME }}.exe" \
+             "dist-packages/${{ env.APP_NAME }}-windows-amd64.exe"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-amd64
+          path: dist-packages/*
+          if-no-files-found: error
+
+  # -----------------------------------------------------------------
+  # macOS: Intel and Apple Silicon built separately on native macOS
+  # runners (NOT fyne-cross — its darwin target needs an Apple-licensed
+  # Xcode SDK dump that can't legally ship in a public CI image). Native
+  # runners already carry Xcode/clang, so a plain `fyne package --target
+  # darwin` cross-compiles nothing — it's a normal native build.
+  # Unsigned (v1, no certificates): the resulting .app will show
+  # Gatekeeper's "unidentified developer" warning on first launch. That's
+  # expected and out of scope here, not a pipeline bug.
+  # -----------------------------------------------------------------
+  darwin:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-13 (Intel) has been fully retired by GitHub, and
+          # macos-14 is deprecated — macos-15-intel/macos-15 are the
+          # current GA-stable hosted runners as of writing (verified
+          # against actions/runner-images' README on 2026-08-28).
+          - arch: amd64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Derive version from tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      # fyne.io/tools/cmd/fyne is the successor to the deprecated
+      # fyne.io/fyne/v2/cmd/fyne — supports --target darwin explicitly.
+      - name: Install the fyne CLI
+        run: go install fyne.io/tools/cmd/fyne@latest
+
+      - name: Build and package (darwin/${{ matrix.arch }})
+        env:
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          fyne package \
+            --target darwin \
+            --src ./cmd/gui \
+            --icon "$(pwd)/cmd/gui/icon.png" \
+            --name ${{ env.APP_NAME }} \
+            --app-id ${{ env.APP_ID }} \
+            --app-version ${{ steps.version.outputs.version }} \
+            --release
+
+      - name: Zip the .app bundle
+        run: |
+          mkdir -p dist-packages
+          ditto -c -k --sequesterRsrc --keepParent \
+            "${{ env.APP_NAME }}.app" \
+            "dist-packages/${{ env.APP_NAME }}-darwin-${{ matrix.arch }}.app.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: darwin-${{ matrix.arch }}
+          path: dist-packages/*
+          if-no-files-found: error
+
+  # -----------------------------------------------------------------
+  # Attach every platform's artifacts to the GitHub Release for this tag.
+  # -----------------------------------------------------------------
+  release:
+    needs: [linux, windows, darwin]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List staged release assets
+        run: ls -la artifacts
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: artifacts/*
+          fail_on_unmatched_files: true

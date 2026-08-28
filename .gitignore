@@ -5,3 +5,7 @@
 /noduspad-pc-bin
 /noduspad-pc-native
 /noduspad-pc-gui
+
+# fyne-cross build output and local release-packaging staging dir
+/fyne-cross/
+/dist-packages/
