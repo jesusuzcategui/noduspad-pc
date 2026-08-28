@@ -80,7 +80,17 @@ jobs:
       # the version directly into the source file sidesteps that broken
       # passthrough entirely instead of fighting its quoting.
       - name: Embed version in internal/version
-        run: sed -i "s/var Version = \"dev\"/var Version = \"${{ steps.version.outputs.version }}\"/" internal/version/version.go
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Strict allowlist (not the earlier `[0-9]*.[0-9]*.[0-9]*` case
+          # glob — its `*` matches ANY characters, not just digits, so it
+          # didn't actually block sed/shell metacharacters). This anchors
+          # to only digits/letters/./_/+/- so a malicious tag name (git
+          # allows many punctuation chars in refs) can't inject through
+          # the sed expression below.
+          printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || { echo "invalid version: $VERSION" >&2; exit 1; }
+          sed -i "s|var Version = \"dev\"|var Version = \"${VERSION}\"|" internal/version/version.go
 
       - name: Build with fyne-cross (linux/${{ matrix.arch }})
         run: |
@@ -134,7 +144,17 @@ jobs:
       # passthrough mangles a -X value, so the version is written directly
       # into the source file instead.
       - name: Embed version in internal/version
-        run: sed -i "s/var Version = \"dev\"/var Version = \"${{ steps.version.outputs.version }}\"/" internal/version/version.go
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Strict allowlist (not the earlier `[0-9]*.[0-9]*.[0-9]*` case
+          # glob — its `*` matches ANY characters, not just digits, so it
+          # didn't actually block sed/shell metacharacters). This anchors
+          # to only digits/letters/./_/+/- so a malicious tag name (git
+          # allows many punctuation chars in refs) can't inject through
+          # the sed expression below.
+          printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$' || { echo "invalid version: $VERSION" >&2; exit 1; }
+          sed -i "s|var Version = \"dev\"|var Version = \"${VERSION}\"|" internal/version/version.go
 
       - name: Build with fyne-cross (windows/amd64)
         run: |
