@@ -81,6 +81,7 @@ jobs:
             -icon=cmd/gui/icon.png \
             -name=${{ env.APP_NAME }} \
             -app-version=${{ steps.version.outputs.version }} \
+            -ldflags="-X noduspad-pc/internal/version.Version=${{ steps.version.outputs.version }}" \
             ./cmd/gui
 
       - name: Package .deb and .AppImage
@@ -129,6 +130,7 @@ jobs:
             -icon=cmd/gui/icon.png \
             -name=${{ env.APP_NAME }} \
             -app-version=${{ steps.version.outputs.version }} \
+            -ldflags="-X noduspad-pc/internal/version.Version=${{ steps.version.outputs.version }}" \
             ./cmd/gui
 
       - name: Stage the bare .exe as the release asset
@@ -183,13 +185,26 @@ jobs:
       - name: Install the fyne CLI
         run: go install fyne.io/tools/cmd/fyne@latest
 
-      - name: Build and package (darwin/${{ matrix.arch }})
+      # `fyne package` has no -ldflags passthrough (unlike fyne-cross), so
+      # the version string is compiled in via a plain `go build` first,
+      # and `fyne package --executable` wraps that already-built binary
+      # instead of building from --src — this is the only way to get
+      # internal/version.Version set consistently with the other two
+      # platforms, which both go through fyne-cross's -ldflags.
+      - name: Build the binary with the version embedded (darwin/${{ matrix.arch }})
         env:
           GOARCH: ${{ matrix.arch }}
         run: |
+          go build \
+            -ldflags "-X noduspad-pc/internal/version.Version=${{ steps.version.outputs.version }}" \
+            -o /tmp/${{ env.APP_NAME }} \
+            ./cmd/gui
+
+      - name: Package (darwin/${{ matrix.arch }})
+        run: |
           fyne package \
             --target darwin \
-            --src ./cmd/gui \
+            --executable /tmp/${{ env.APP_NAME }} \
             --icon "$(pwd)/cmd/gui/icon.png" \
             --name ${{ env.APP_NAME }} \
             --app-id ${{ env.APP_ID }} \

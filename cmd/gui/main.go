@@ -21,6 +21,7 @@ import (
 	"noduspad-pc/internal/exec"
 	"noduspad-pc/internal/guiconfig"
 	"noduspad-pc/internal/store"
+	"noduspad-pc/internal/version"
 	"noduspad-pc/internal/ws"
 )
 
@@ -70,7 +71,7 @@ func main() {
 	a := app.NewWithID(appID)
 	a.Settings().SetTheme(noduspadTheme{})
 	a.SetIcon(appIcon())
-	w := a.NewWindow(s.Title)
+	w := a.NewWindow(fmt.Sprintf("%s v%s", s.Title, version.Version))
 	w.SetIcon(appIcon())
 
 	cfg, _ := guiconfig.Load(cfgPath)

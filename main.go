@@ -2,6 +2,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -14,10 +15,18 @@ import (
 	"noduspad-pc/internal/exec"
 	"noduspad-pc/internal/guiconfig"
 	"noduspad-pc/internal/store"
+	"noduspad-pc/internal/version"
 	"noduspad-pc/internal/ws"
 )
 
 func main() {
+	// Checked before config.Load (which requires a password) so --version
+	// works standalone, with no other flags/env needed.
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Printf("noduspad-pc %s\n", version.Version)
+		return
+	}
+
 	cfg, err := config.Load(os.Args[1:], os.Getenv)
 	guiPath, guiPathErr := guiconfig.DefaultPath()
 
